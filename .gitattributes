@@ -1,0 +1,11 @@
+* text=auto
+
+*.c         text
+*.cpp       text
+*.h         text
+*.txt       text
+*.md        text
+
+*.bash      text eol=lf
+*.sh        text eol=lf
+*.bat       text eol=crlf

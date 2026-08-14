@@ -1,0 +1,7 @@
+.libs/
+_libs/
+so_locations
+*.o*
+*.lo*
+*.so*
+*.a*
