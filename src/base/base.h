@@ -10,8 +10,12 @@
 #if defined(__clang__)
     #define COMPILER_CLANG 1
 
-    #if defined(__gnu_linux__) || defined(__linux__)
+    #if defined(_WIN32)
+        #define OS_WINDOWS 1
+    #elif defined(__gnu_linux__) || defined(__linux__)
         #define OS_LINUX 1
+    #elif defined(__APPLE__) && defined(__MACH__)
+        #define OS_MAC 1
     #else
         #error "This compiler/OS combo is not supported."
     #endif
@@ -23,6 +27,46 @@
     #elif defined(__aarch64__)
         #define ARCH_ARM64 1
     #elif defined(__arm__)
+        #define ARCH_ARM32 1
+    #else
+        #error "Architecture not supported."
+    #endif
+#elif defined(_MSC_VER)
+    #define COMPILER_MSVC 1
+
+    #if _MSC_VER >= 1920
+        #define COMPILER_MSVC_YEAR 2019
+    #elif _MSC_VER >= 1910
+        #define COMPILER_MSVC_YEAR 2017
+    #elif _MSC_VER >= 1900
+        #define COMPILER_MSVC_YEAR 2015
+    #elif _MSC_VER >= 1800
+        #define COMPILER_MSVC_YEAR 2013
+    #elif _MSC_VER >= 1700
+        #define COMPILER_MSVC_YEAR 2012
+    #elif _MSC_VER >= 1600
+        #define COMPILER_MSVC_YEAR 2010
+    #elif _MSC_VER >= 1500
+        #define COMPILER_MSVC_YEAR 2008
+    #elif _MSC_VER >= 1400
+        #define COMPILER_MSVC_YEAR 2005
+    #else
+        #define COMPILER_MSVC_YEAR 0
+    #endif
+
+    #if defined(_WIN32)
+        #define OS_WINDOWS 1
+    #else
+        #error "This compiler/OS combo is not supported."
+    #endif
+
+    #if defined(_M_AMD64)
+        #define ARCH_X64 1
+    #elif defined(_M_IX86)
+        #define ARCH_X86 1
+    #elif defined(_M_ARM64)
+        #define ARCH_ARM64 1
+    #elif defined(_M_ARM)
         #define ARCH_ARM32 1
     #else
         #error "Architecture not supported."
@@ -102,13 +146,17 @@
 // Section: Basic macro definitions
 // Some inspired by raddebugger
 
-#if defined(COMPILER_CLANG) || defined(COMPILER_GCC)
+#if defined(COMPILER_MSVC)
+    #define THREAD_LOCAL __declspec(thread)
+#elif defined(COMPILER_CLANG) || defined(COMPILER_GCC)
     #define THREAD_LOCAL __thread
 #else
     #error "THREAD_LOCAL not defined for this compiler."
 #endif
 
-#if defined(COMPILER_CLANG) || defined(COMPILER_GCC)
+#if defined(COMPILER_MSVC)
+    #define FORCE_INLINE __forceinline
+#elif defined(COMPILER_CLANG) || defined(COMPILER_GCC)
     #define FORCE_INLINE inline __attribute__((always_inline))
 #else
     #error "FORCE_INLINE not defined for this compiler."
@@ -127,14 +175,15 @@
 #define INT_FROM_PTR(p)   ((uintptr_t)(p))
 #define PTR_FROM_INT(i)   ((void*)(uintptr_t)(i))
 
-#if COMPILER_CLANG
+#if defined(COMPILER_MSVC)
     #define ALIGN_OF(T) __alignof(T)
-#elif COMPILER_GCC
+#elif defined(COMPILER_CLANG)
+    #define ALIGN_OF(T) __alignof(T)
+#elif defined(COMPILER_GCC)
     #define ALIGN_OF(T) __alignof__(T)
 #endif
 
 #define OFFSET_OF(T, F) offsetof(T, F)
-
 #define ARRAY_LEN(a) (sizeof((a)) / sizeof(*(a)))
 
 #define MIN(a, b)   (((a) < (b)) ? (a) : (b))
@@ -157,14 +206,6 @@
     #define DECLTYPE_CAST(v)
 #endif
 
-#ifndef FALSE
-    #define FALSE (!!(0))
-#endif
-
-#ifndef TRUE
-    #define TRUE (!FALSE)
-#endif
-
 // ALWAYS: The condition X always expected to be TRUE
 // NEVER: The condition X always expected to be FALSE
 #ifndef NDEBUG
@@ -177,7 +218,6 @@
     #define NEVER(X)   (X)
 #endif
 
-// NOTE: `X` is evaluated more than once.
 #define IS_POWER_OF_2(X) (((X) != 0) && (((X) & ((X)-1)) == 0))
 
 // Size helpers are `size_t` so that e.g. `GB(4)` does not overflow `int`.
@@ -196,6 +236,7 @@
 
 
 #include <assert.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -263,8 +304,6 @@ typedef double F64;
 #define DLL_NEXT(node)    (node)->next
 #define DLL_PREV(node)    (node)->prev
 
-// NOTE: `node` is evaluated several times and must not alias a link of the list
-// being modified (e.g. `(s)->prev`); use `DLL_POP` to remove the tail.
 #define DLL_REMOVE(node)                    \
     do {                                    \
         (node)->next->prev = (node)->prev;  \
@@ -273,17 +312,15 @@ typedef double F64;
         (node)->prev = 0;                   \
     } while (0)
 
-// Remove the tail node. Cannot be `DLL_REMOVE(DLL_TAIL(s))`: that expression
-// aliases `(s)->prev`, which changes while the node is being unlinked. Instead
-// move the tail pointer first and reach the old tail through its predecessor.
-#define DLL_POP(sentinel)                           \
-    do {                                            \
-        if (!DLL_IS_EMPTY(sentinel)) {              \
+
+#define DLL_POP(sentinel)                               \
+    do {                                                \
+        if (!DLL_IS_EMPTY(sentinel)) {                  \
             (sentinel)->prev = (sentinel)->prev->prev;  \
             (sentinel)->prev->next->prev = 0;           \
             (sentinel)->prev->next->next = 0;           \
             (sentinel)->prev->next = (sentinel);        \
-        }                                           \
+        }                                               \
     } while (0)
 
 #define DLL_DATA(sentinel, type, field) \
@@ -327,6 +364,55 @@ typedef double F64;
 
 
 ////////////////////////////////////////////////////////////////////////////////
+// Section: Ring buffer
+
+// I don't like this ring buffer implementation with macros
+#if 0
+    #define RING_BUFFER_FIELDS(type)    type *buffer; size_t cap, read, write
+
+    #define RING_BUFFER_MASK(cap, v) ((v) & ((cap) - 1))
+
+    #define RING_BUFFER_INIT(rb, backing_buffer, capacity) \
+        do { \
+            size_t _cap = (capacity); \
+            ASSERT(_cap != 0 && (_cap & (_cap-1)) == 0 && "ring buffer capacity must be a power of 2"); \
+            (rb)->buffer = DECLTYPE_CAST((rb)->buffer) (backing_buffer); \
+            (rb)->read = 0; \
+            (rb)->write = 0; \
+            (rb)->cap = _cap; \
+        } while (0)
+
+    #define RING_BUFFER_IS_EMPTY(rb) ((rb)->read == (rb)->write)
+
+    #define RING_BUFFER_SIZE(rb) ((rb)->write - (rb)->read)
+
+    #define RING_BUFFER_IS_FULL(rb) \
+        (RING_BUFFER_SIZE((rb)) == (rb)->cap)
+
+    #define RING_BUFFER_PUSH(rb, item) \
+        ((!RING_BUFFER_IS_FULL((rb))) \
+         ? ((rb)->write += 1, (rb)->buffer[RING_BUFFER_MASK((rb)->cap, (rb)->write)] = (item), 0) \
+         : 1)
+
+    // Discard first item (advance `read` pointer). Returns 0 on success, 1 if empty.
+    #define RING_BUFFER_ADVANCE(rb) \
+        ((!RING_BUFFER_IS_EMPTY((rb))) \
+         ? ((rb)->read += 1, 0) \
+         : 1)
+
+    // Get first item, store it in `out` parameter and advance `read` pointer
+    #define RING_BUFFER_ADVANCE_OUT(rb, out) \
+        ((!RING_BUFFER_IS_EMPTY((rb))) \
+         ? ((rb)->read += 1, (out) = (rb)->buffer[RING_BUFFER_MASK((rb)->cap, (rb)->read)], 0) \
+         : 1)
+
+    // Get first item without advancing
+    #define RING_BUFFER_PEEK(rb) \
+        ((rb)->buffer[RING_BUFFER_MASK((rb)->cap, (rb)->read + 1)])
+#endif // Disable ring buffer
+
+
+////////////////////////////////////////////////////////////////////////////////
 // Section: Memory abstraction
 
 #define MEMORY_DEFAULT_ALIGNMENT (sizeof(void*) * 2)
@@ -345,7 +431,7 @@ typedef struct {
     void *ctx;
 } MemoryBase;
 
-#define MEMORY_BASE_RESERVE(mb, size, alignement)   (mb).mem_reserve((mb).ctx, (size), (alignement))
+#define MEMORY_BASE_RESERVE(mb, size, alignment)    (mb).mem_reserve((mb).ctx, (size), (alignment))
 #define MEMORY_BASE_COMMIT(mb, ptr, size)           (mb).mem_commit((mb).ctx, (ptr), (size))
 #define MEMORY_BASE_RELEASE(mb, ptr, size)          (mb).mem_release((mb).ctx, (ptr), (size))
 
@@ -359,8 +445,11 @@ typedef struct {
 } Allocator;
 
 #define ALLOCATOR_ALLOC_ALIGNED(a, size, alignment) (a).alloc((a).ctx, (size), (alignment))
-#define ALLOCATOR_ALLOC(a, size)                    (a).alloc((a).ctx, (size), MEMORY_DEFAULT_ALIGNMENT)
-#define ALLOCATOR_FREE(a, ptr, size)                (a).free((a).ctx, (ptr), (size))
+
+#define ALLOCATOR_ALLOC(a, ident, count) \
+    ALLOCATOR_ALLOC_ALIGNED(a, sizeof(ident) * (count), ALIGN_OF(ident))
+
+#define ALLOCATOR_FREE(a, ptr, size) (a).free((a).ctx, (ptr), (size))
 
 #define ALLOCATOR_REALLOC_ALIGNED(a, oldptr, oldsize, newsize, alignment) \
     (a).realloc((a).ctx, (oldptr), (oldsize), (newsize), (alignment))
@@ -394,8 +483,8 @@ Arena *arena_new_default(MemoryBase memory);
 
 void *arena_alloc_aligned(Arena *arena, size_t size, size_t alignment);
 
-#define arena_alloc(arena, size) \
-    arena_alloc_aligned((arena), (size), MEMORY_DEFAULT_ALIGNMENT)
+#define arena_alloc(arena, ident, count) \
+    arena_alloc_aligned((arena), sizeof(ident) * (count), ALIGN_OF(ident))
 
 size_t arena_pos(const Arena *arena);
 
@@ -426,14 +515,23 @@ ArenaFrame arena_frame_begin(Arena *arena);
 void arena_frame_end(ArenaFrame scope);
 
 
-typedef struct ArenaFreelistNode ArenaFreelistNode;
+typedef struct ArenaFreelistNode_s {
+    struct ArenaFreelistNode_s *next;
+} ArenaFreelistNode;
+
 typedef struct {
     Arena *arena;
     ArenaFreelistNode *list;
-    size_t size;
+    size_t size, alignment;
 } ArenaFreelist;
 
-void arena_freelist_init(ArenaFreelist *list, Arena *arena, size_t size);
+#define arena_freelist_new(_arena, ident)                               \
+    ((ArenaFreelist){                                                   \
+        .arena = (_arena),                                              \
+        .list = NULL,                                                   \
+        .size = MAX(sizeof(ident), sizeof(ArenaFreelistNode)),          \
+        .alignment = MAX(ALIGN_OF(ident), ALIGN_OF(ArenaFreelistNode)), \
+    })
 
 void *arena_freelist_get(ArenaFreelist *list);
 
@@ -477,8 +575,8 @@ typedef struct {
     Allocator allocator;
 } StringBuilder;
 
-// Returns 0 on success, non-zero if the initial buffer cannot be allocated.
-int string_builder_init(StringBuilder *sb, Allocator allocator, size_t capacity);
+// Returns true on success, false if the initial buffer cannot be allocated.
+bool string_builder_init(StringBuilder *sb, Allocator allocator, size_t capacity);
 
 size_t string_builder_append(StringBuilder *sb, const char *str, size_t size);
 

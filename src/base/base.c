@@ -18,19 +18,13 @@ static void *memory_base_malloc_reserve(void *ctx, size_t size, size_t alignment
 {
     (void)ctx;
 
-    if (NEVER(size == 0))
+    if (size == 0)
         return NULL;
-    if (NEVER(alignment == 0 || alignment > 256))
+    if (alignment == 0 || alignment > 256 || !IS_POWER_OF_2(alignment))
         return NULL;
-    if (NEVER(!IS_POWER_OF_2(alignment)))
-        return NULL;
-
-    // `size + alignment` must not wrap: a tiny block would be handed out for a
-    // huge request.
     if (size > SIZE_MAX - alignment)
         return NULL;
 
-    // Out-of-memory is a runtime condition the caller handles, not a bug.
     void *p = malloc(size + alignment);
     if (p == NULL)
         return NULL;
@@ -45,7 +39,6 @@ static void *memory_base_malloc_reserve(void *ctx, size_t size, size_t alignment
     ASSERT(alignment_offset >= 1 && alignment_offset <= 256);
 
     ((U8*)p_aligned)[-1] = (U8)(alignment_offset - 1);
-
     return p_aligned;
 }
 
@@ -190,18 +183,18 @@ Arena *arena_new_default(MemoryBase memory)
 // Compute where an allocation would start inside `chunk`. Alignment applies to
 // the final *address*: a chunk is only ARENA_ALIGNMENT-aligned, so aligning the
 // offset alone would break any request with a stronger alignment.
-// Returns FALSE if it does not fit into the chunk.
+// Returns false if it does not fit into the chunk.
 static int arena_chunk_fit(const Arena *chunk, size_t size, size_t alignment, size_t *pos_pre)
 {
     uintptr_t base = INT_FROM_PTR(chunk);
     uintptr_t cursor = base + chunk->pos;
     if (alignment - 1 > UINTPTR_MAX - cursor)
-        return FALSE;
+        return false;
     size_t pre = (size_t)(ALIGN_UP(cursor, alignment) - base);
     if (pre > chunk->reserved || size > chunk->reserved - pre)
-        return FALSE;
+        return false;
     *pos_pre = pre;
-    return TRUE;
+    return true;
 }
 
 void *arena_alloc_aligned(Arena *arena, size_t size, size_t alignment)
@@ -349,13 +342,13 @@ char *arena_strndup(Arena *arena, const char *s, size_t size)
     ASSERT(arena);
     if (NEVER(s == NULL))
         return NULL;
-    // Like strndup(): copy at most `size` bytes and stop at the first NUL, so
-    // `s` is never read past its terminator.
+
     const void *nul = memchr(s, 0, size);
     size_t len = (nul != NULL) ? (size_t)((const char*)nul - s) : size;
-    char *buf = (char*)arena_alloc(arena, len + 1);
+    char *buf = DECLTYPE_CAST(buf) arena_alloc(arena, *buf, len + 1);
     if (buf == NULL)
         return NULL;
+
     memcpy(buf, s, len);
     buf[len] = 0;
     return buf;
@@ -369,27 +362,13 @@ char *arena_strdup(Arena *arena, const char *s)
 }
 
 
-struct ArenaFreelistNode {
-    ArenaFreelistNode *next;
-};
-
-void arena_freelist_init(ArenaFreelist *list, Arena *arena, size_t size)
-{
-    ASSERT(list);
-    ASSERT(arena);
-    if (size < sizeof(ArenaFreelistNode))
-        size = sizeof(ArenaFreelistNode);
-    list->arena = arena;
-    list->list = NULL;
-    list->size = size;
-}
-
 void *arena_freelist_get(ArenaFreelist *list)
 {
-    ASSERT(list);
+    if (NEVER(!list))
+        return NULL;
     ArenaFreelistNode *c;
     if (!list->list)
-        return arena_alloc(list->arena, list->size);
+        return arena_alloc_aligned(list->arena, list->size, list->alignment);
     c = list->list;
     list->list = c->next;
     return c;
@@ -397,9 +376,9 @@ void *arena_freelist_get(ArenaFreelist *list)
 
 void arena_freelist_put(ArenaFreelist *list, void *v)
 {
-    ASSERT(list);
-    ASSERT(v);
-    ArenaFreelistNode *c = (ArenaFreelistNode*)v;
+    if (NEVER(!list) || NEVER(!v))
+        return;
+    ArenaFreelistNode *c = DECLTYPE_CAST(c) v;
     c->next = list->list;
     list->list = c;
 }
@@ -407,7 +386,7 @@ void arena_freelist_put(ArenaFreelist *list, void *v)
 
 static void *allocator_arena_alloc(void *ctx, size_t size, size_t alignment)
 {
-    Arena *arena = (Arena*)ctx;
+    Arena *arena = DECLTYPE_CAST(arena) ctx;
     return arena_alloc_aligned(arena, size, alignment);
 }
 
@@ -420,13 +399,13 @@ static void allocator_arena_free(void *ctx, void *ptr, size_t size)
 
 static void *allocator_arena_realloc(void *ctx, void *oldptr, size_t oldsize, size_t newsize, size_t alignment)
 {
-    if (NEVER(newsize == 0))
+    if (newsize == 0)
         return NULL;
     if (NEVER(!IS_POWER_OF_2(alignment)))
         return NULL;
     void *newptr = allocator_arena_alloc(ctx, newsize, alignment);
     if (newptr == NULL)
-        return NULL;    // arena exhausted: runtime condition
+        return NULL;
     if (oldptr != NULL)
         memcpy(newptr, oldptr, MIN(oldsize, newsize));
     return newptr;
@@ -456,7 +435,7 @@ char *string_view_to_cstr(Allocator allocator, StringView sv)
         return NULL;
     if (sv.len > 0 && sv.data == NULL)
         return NULL;
-    char *cstr = DECLTYPE_CAST(cstr) ALLOCATOR_ALLOC(allocator, sv.len + 1);
+    char *cstr = DECLTYPE_CAST(cstr) ALLOCATOR_ALLOC(allocator, *cstr, sv.len + 1);
     if (!cstr)
         return NULL;
     // memcpy, not strncpy: a view may contain embedded NUL bytes.
@@ -471,14 +450,14 @@ char *string_view_to_cstr(Allocator allocator, StringView sv)
 ////////////////////////////////////////////////////////////////////////////////
 // Section: String builder
 
-// Make room for `requested_size` more bytes. Returns TRUE on success, FALSE if
+// Make room for `requested_size` more bytes. Returns true on success, false if
 // the size overflows or the allocator is out of memory (builder is untouched).
-static int string_builder_grow_if_needed(StringBuilder *sb, size_t requested_size)
+static bool string_builder_grow_if_needed(StringBuilder *sb, size_t requested_size)
 {
     ASSERT(sb);
     if ((sb->capacity - sb->len) < requested_size) {
         if (requested_size > SIZE_MAX - sb->len)
-            return FALSE;
+            return false;
         size_t required = sb->len + requested_size;
         size_t new_capacity = (sb->capacity > 0) ? sb->capacity : 64;
         size_t old_capacity = sb->capacity;
@@ -495,27 +474,27 @@ static int string_builder_grow_if_needed(StringBuilder *sb, size_t requested_siz
         // `old_buffer` may be NULL (zero-initialised builder): realloc acts as alloc.
         void *new_buffer = ALLOCATOR_REALLOC(sb->allocator, old_buffer, old_capacity, new_capacity);
         if (new_buffer == NULL)
-            return FALSE;
+            return false;
 
         sb->data = DECLTYPE_CAST(sb->data) new_buffer;
         sb->capacity = new_capacity;
     }
-    return TRUE;
+    return true;
 }
 
-int string_builder_init(StringBuilder *sb, Allocator allocator, size_t capacity)
+bool string_builder_init(StringBuilder *sb, Allocator allocator, size_t capacity)
 {
     ASSERT(sb);
     memset(sb, 0, sizeof(*sb));
     sb->allocator = allocator;
     sb->capacity = (capacity > 0) ? capacity : 64;
     sb->len = 0;
-    sb->data = DECLTYPE_CAST(sb->data) ALLOCATOR_ALLOC(sb->allocator, sb->capacity);
+    sb->data = DECLTYPE_CAST(sb->data) ALLOCATOR_ALLOC(sb->allocator, *sb->data, sb->capacity);
     if (sb->data == NULL) {
         sb->capacity = 0;
-        return 1;
+        return false;
     }
-    return 0;
+    return true;
 }
 
 char *string_builder_to_cstr_nocopy(StringBuilder *sb)
@@ -523,7 +502,7 @@ char *string_builder_to_cstr_nocopy(StringBuilder *sb)
     ASSERT(sb);
     // The terminator lives at `data[len]` and is not part of the content, so
     // `len` is unchanged. Capacity must cover `len + 1` before it is written.
-    if (string_builder_grow_if_needed(sb, 1) == FALSE)
+    if (string_builder_grow_if_needed(sb, 1) == false)
         return NULL;
     sb->data[sb->len] = '\0';
     return sb->data;
@@ -535,7 +514,7 @@ char *string_builder_to_cstr_copy(StringBuilder *sb, Allocator allocator)
     if (sb->len == SIZE_MAX)
         return NULL;
     size_t buf_len = sb->len + 1;
-    char *buf = DECLTYPE_CAST(buf) ALLOCATOR_ALLOC(allocator, buf_len);
+    char *buf = DECLTYPE_CAST(buf) ALLOCATOR_ALLOC(allocator, *buf, buf_len);
     if (buf == NULL)
         return NULL;
     if (sb->len > 0)
@@ -550,7 +529,7 @@ size_t string_builder_append(StringBuilder *sb, const char *str, size_t size)
     ASSERT(str || size == 0);
     if (size == 0)
         return 0;
-    if (string_builder_grow_if_needed(sb, size) == FALSE)
+    if (string_builder_grow_if_needed(sb, size) == false)
         return 0;
     memcpy(&(sb->data[sb->len]), str, size);
     sb->len += size;
@@ -578,7 +557,7 @@ size_t string_builder_appendf(StringBuilder *sb, const char *fmt, ...)
         return 0;
 
     // +1 for the terminator vsnprintf always writes.
-    if (string_builder_grow_if_needed(sb, (size_t)required_size + 1) == FALSE)
+    if (string_builder_grow_if_needed(sb, (size_t)required_size + 1) == false)
         return 0;
 
     va_start(ap, fmt);

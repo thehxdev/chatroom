@@ -42,7 +42,6 @@ static void sigint_cb(EV_P, ev_signal *w, int revents) {
 }
 
 #include "base/base.c"
-#include "base/pool.c"
 #include "io/buffer.c"
 #include "io/io.c"
 #include "net.c"
