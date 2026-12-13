@@ -1,25 +1,3 @@
-#include <assert.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <signal.h>
-#include <getopt.h>
-#include <ctype.h>
-#include <netinet/in.h>
-
-#include <ev.h>
-
-#include "base/xmalloc.h"
-#include "base/string_builder.h"
-#include "core/list.h"
-#include "core/log.h"
-#include "base/base.h"
-#include "io/buffer.h"
-#include "io/io.h"
-#include "lpt.h"
-#include "net/net.h"
-#include "net/peer.h"
-
 #include "common.c"
 
 // Helper macro to compare a string to a command.
@@ -28,6 +6,7 @@
 static int verbosity = LL_ERR;
 static char addrstr[NET_ADDRSTR_LEN + 1] = "0.0.0.0";
 static in_port_t port = 8000;
+static Allocator malloc_allocator;
 
 // A linked list of all peers connected to the server.
 static Peer peerlist;
@@ -35,7 +14,6 @@ static Peer peerlist;
 static void server_accept_cb(EV_P, ev_io *w, int revents);
 static void server_handle_message(Peer *peer, Buffer buf);
 static void server_handle_command(Peer *peer, Buffer buf);
-static void sigint_cb(EV_P, ev_signal *w, int revents);
 
 static void usage(void) {
     fprintf(stderr, "Usage: server [-v] [-l <listen addr>] [-p <port>]\n");
@@ -63,12 +41,14 @@ int main(int argc, char *argv[]) {
                 break;
         }
     }
-    log_level_set(verbosity);
-    list_init(&peerlist);
+    set_log_level(verbosity);
+    DLL_INIT(&peerlist);
+
+    malloc_allocator = allocator_from_malloc();
 
     // Convert port number to string to be used inside `getaddrinfo`
     char portstr[NET_PORTSTR_LEN + 1] = { 0 };
-    snprintf(portstr, sizeof(portstr), "%d", port);
+    stbsp_snprintf(portstr, sizeof(portstr), "%d", port);
 
     log_d(
         "trying to create and bind a socket to %s name and %s service",
@@ -82,12 +62,10 @@ int main(int argc, char *argv[]) {
     }
     if (listen(sockfd, 128) == -1) {
         log_perror("listen");
-        net_socket_close(sockfd);
         return 1;
     }
     if (io_fd_set_nonblocking(sockfd) == -1) {
         log_e("failed to set socket to non-blocking mode");
-        net_socket_close(sockfd);
         return 1;
     }
 
@@ -119,40 +97,31 @@ int main(int argc, char *argv[]) {
     return 0;
 }
 
-static void sigint_cb(EV_P, ev_signal *w, int revents) {
-    // If SIGINT is received stop the event loop and stop the server
-    log_i("got interrupt signal (SIGINT)");
-    ev_break(loop, EVBREAK_ALL);
-}
-
 static void peer_io_read_cb(IOContext *ctx, Buffer buf, enum IOEvent revents) {
     Peer *peer = ctx->data;
-    if (buf.filled == 0) {
-        list_remove(peer);
-        log_i("peer %s closed", peer->addrstr);
-        Peer_close(peer);
-    } else {
-        size_t expected;
-        if ((expected = lpt_buffer_has_shortread(buf)) > 0) {
-            lpt_buffer_handle_shortread(ctx, buf, expected);
+
+    if (revents & IO_CLOSED) {
+        log_i("closing peer %s", peer->addrstr);
+        DLL_REMOVE(peer);
+        close_peer(peer);
+        free(peer);
+    } else if ((revents & IO_READ) && buf.filled > 0) {
+        size_t expected_to_read;
+        if ((expected_to_read = get_buffer_unfilled_bytes_with_length_prefix(buf)) > 0) {
+            IOContext_set_unfilled_buffer(ctx, buf, expected_to_read);
             return;
         }
 
         assert(buf.expected == 0);
-        Buffer tmpbuf = lpt_buffer_strip_length(buf);
+        Buffer tmpbuf = strip_buffer_length_prefix_nocopy(buf);
 
         // Strip whitespace from the end of message and null terminate it
         while (isspace(tmpbuf.base[tmpbuf.filled - 1]))
             tmpbuf.filled--;
-        Buffer_null_terminate(&tmpbuf);
+        null_terminate_buffer(&tmpbuf);
 
         server_handle_message(peer, tmpbuf);
     }
-    Buffer_destroy(&buf);
-}
-
-static void buffer_init_cb(IOContext *ctx, Buffer *buf) {
-    Buffer_init(buf, MESSAGE_MAX_LEN);
 }
 
 static void server_accept_cb(EV_P, ev_io *w, int revents) {
@@ -165,12 +134,12 @@ static void server_accept_cb(EV_P, ev_io *w, int revents) {
         return;
     }
 
-    Peer *peer = xmalloc(sizeof(*peer));
+    Peer *peer = malloc(sizeof(*peer));
     assert(peer);
     {
-        Peer_init(peer, EV_A, peerfd, &paddr);
-        IOContext_read_start(&peer->io, peer_io_read_cb, buffer_init_cb);
-        list_insert_tail(&peerlist, peer);
+        memset(peer, 0, sizeof(*peer));
+        get_peer_ready_and_start_reading(peer, EV_A, peerfd, &paddr, peer_io_read_cb);
+        DLL_PUSH(&peerlist, peer);
     }
 
     log_i("accepted peer %s", peer->addrstr);
@@ -184,19 +153,14 @@ static void server_handle_message(Peer *peer, Buffer buf) {
     }
 
     if ((other_end = peer->talking_to)) {
-        Peer_write_buf(other_end, buf);
+        write_buffer_to_peer(other_end, buf);
     } else {
-        Peer_write_str(peer, "not connected to a peer");
+        write_string_to_peer(peer, "not connected to a peer");
     }
 }
 
 static Peer *peer_list_find(Peer *list, const char *name) {
-    for (
-            Peer *p = list_head(list);
-            p != list_sentinel(list);
-            p = p->next
-        )
-    {
+    for (Peer *p = DLL_HEAD(list); p != DLL_SENTINEL(list); p = DLL_NEXT(p)) {
         if (strcmp(p->name, name) == 0)
             return p;
     }
@@ -205,15 +169,10 @@ static Peer *peer_list_find(Peer *list, const char *name) {
 
 static void server_tokenize_command(const char *msg, char **cmd, char **cmd_data) {
     *cmd = (char*)msg;
-
     char *data = strchr(msg, ' ');
     if (data != NULL) {
         *data = 0;
-
-        // Skip any whitespace between command and it's data
-        do {
-            data++;
-        } while (isspace(*data));
+        do { data++; } while (isspace(*data));
         *cmd_data = data;
     } else {
         *cmd_data = NULL;
@@ -228,29 +187,29 @@ static void server_handle_command(Peer *peer, Buffer buf) {
     log_d("cmd: '%s' | cmd_data: '%s'", cmd, cmd_data);
     if (command_cmp(":setname", cmd) == 0) {
         if (cmd_data == NULL) {
-            Peer_write_str(peer, "short command");
+            write_string_to_peer(peer, "short command");
             return;
         }
 
         if (!peer_list_find(&peerlist, cmd_data)) {
-            strncpy(peer->name, cmd_data, sizeof(peer->name));
-            Peer_write_str(peer, "ok");
+            strncpy(peer->name, cmd_data, PEER_NAME_LEN);
+            write_string_to_peer(peer, "ok");
         } else {
-            Peer_write_str(peer, "name is not unique");
+            write_string_to_peer(peer, "name is not unique");
         }
     } else if (command_cmp(":talkto", cmd) == 0) {
         if (cmd_data == NULL) {
-            Peer_write_str(peer, "short command");
+            write_string_to_peer(peer, "short command");
             return;
         }
 
         if (strcmp(cmd_data, peer->name) == 0) {
-            Peer_write_str(peer, "you cannot talk to yourself!");
+            write_string_to_peer(peer, "you cannot talk to yourself!");
             return;
         }
 
         if ((other_end = peer->talking_to)) {
-            Peer_write_str(other_end, "peer disconnected");
+            write_string_to_peer(other_end, "peer disconnected");
             other_end->talking_to = NULL;
         }
 
@@ -258,38 +217,33 @@ static void server_handle_command(Peer *peer, Buffer buf) {
             if (!other_end->talking_to) {
                 peer->talking_to = other_end;
                 other_end->talking_to = peer;
-                Peer_write_str(peer, "ok");
+                write_string_to_peer(peer, "ok");
             } else {
-                Peer_write_str(peer, "name is busy");
+                write_string_to_peer(peer, "name is busy");
             }
         } else {
-            Peer_write_str(peer, "name not found");
+            write_string_to_peer(peer, "name not found");
         }
     } else if (command_cmp(":getonline", cmd) == 0) {
         StringBuilder sb = { 0 };
-        StringBuilder_init(&sb, 256);
+        string_builder_init(&sb, malloc_allocator, 256);
 
-        StringBuilder_appends(&sb, "Online users: ");
-        for (
-                p = list_head(&peerlist);
-                p != list_sentinel(&peerlist);
-                p = p->next
-            )
-        {
+        string_builder_appends(&sb, "Online users: ");
+        for (p = DLL_HEAD(&peerlist); p != DLL_SENTINEL(&peerlist); p = DLL_NEXT(p)) {
             if (p->talking_to == NULL && *p->name != '\0')
-                StringBuilder_appendf(&sb, "%s, ", p->name);
+                string_builder_appendf(&sb, "%s, ", p->name);
         }
 
-        Peer_write(peer, (const Byte*)sb.buf, sb.filled);
-        StringBuilder_destroy(&sb);
+        write_to_peer(peer, (Byte*)string_builder_to_cstr_nocopy(&sb), sb.len);
+        string_builder_destroy(&sb);
     } else if (command_cmp(":disconnect", cmd) == 0) {
         if ((other_end = peer->talking_to)) {
             peer->talking_to = NULL;
             other_end->talking_to = NULL;
-            Peer_write_str(peer, "disconnected");
-            Peer_write_str(other_end, "peer disconnected");
+            write_string_to_peer(peer, "disconnected");
+            write_string_to_peer(other_end, "peer disconnected");
         } else {
-            Peer_write_str(peer, "you dont talking to anyone!");
+            write_string_to_peer(peer, "you dont talking to anyone!");
         }
     }
 }

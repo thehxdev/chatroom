@@ -1,18 +1,3 @@
-#include <assert.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <string.h>
-#include <stdlib.h>
-#include <getopt.h>
-
-#include <ev.h>
-#include "base/base.h"
-#include "base/xmalloc.h"
-#include "io/buffer.h"
-#include "io/io.h"
-#include "net/net.h"
-#include "net/peer.h"
-
 #include "common.c"
 
 static int verbosity = LL_ERR;
@@ -22,11 +7,9 @@ static in_port_t port = 8000;
 static Peer *peer = NULL;
 static struct ev_loop *loop = NULL;
 
-static void sigint_cb(EV_P, ev_signal *w, int revents);
 static void stdin_read_cb(EV_P, ev_io *w, int revents);
 
 static void peer_io_read_cb(IOContext *ctx, Buffer buf, enum IOEvent revents);
-static void buffer_init_cb(IOContext *ctx, Buffer *buf);
 
 static void usage(void) {
     fprintf(stderr, "Usage: client [-v] [-c <connect address>] [-p <port>]\n");
@@ -53,7 +36,7 @@ int main(int argc, char *argv[]) {
                 return 1;
         }
     }
-    log_level_set(verbosity);
+    set_log_level(verbosity);
 
     char portstr[NET_PORTSTR_LEN + 1] = { 0 };
     snprintf(portstr, sizeof(portstr), "%d", port);
@@ -82,12 +65,9 @@ int main(int argc, char *argv[]) {
     ev_signal_init(&sigint_watcher, sigint_cb, SIGINT);
     ev_signal_start(EV_A, &sigint_watcher);
 
-    peer = xmalloc(sizeof(*peer));
+    peer = malloc(sizeof(*peer));
     assert(peer);
-    {
-        Peer_init(peer, EV_A, sockfd, NULL);
-        IOContext_read_start(&peer->io, peer_io_read_cb, buffer_init_cb);
-    }
+    get_peer_ready_and_start_reading(peer, EV_A, sockfd, NULL, peer_io_read_cb);
     log_i("client connected to %s", peer->addrstr);
 
     ev_io stdin_watcher;
@@ -103,35 +83,29 @@ int main(int argc, char *argv[]) {
 
 static void stdin_read_cb(EV_P, ev_io *w, int revents) {
     char buf[MESSAGE_MAX_LEN + 1];
-    fgets(buf, sizeof(buf), stdin);
-    Peer_write(peer, (const Byte*)buf, strlen(buf) - 1);
-}
-
-static void buffer_init_cb(IOContext *ctx, Buffer *buf) {
-    Buffer_init(buf, MESSAGE_MAX_LEN);
-}
-
-static void sigint_cb(EV_P, ev_signal *w, int revents) {
-    log_i("got interrupt signal (SIGINT)");
-    ev_break(EV_A, EVBREAK_ALL);
+    if (fgets(buf, sizeof(buf), stdin) == NULL) {
+        log_i("EOF");
+        ev_break(EV_A, EVBREAK_ALL);
+        return;
+    }
+    write_to_peer(peer, (const Byte*)buf, strlen(buf) - 1);
 }
 
 static void peer_io_read_cb(IOContext *ctx, Buffer buf, enum IOEvent revents) {
-    if (buf.filled == 0) {
-        Peer_close(peer);
+    if (revents & IO_CLOSED) {
+        close_peer(peer);
         ev_break(EV_A, EVBREAK_ALL);
-    } else {
-        size_t expected;
-        if ((expected = lpt_buffer_has_shortread(buf)) > 0) {
-            lpt_buffer_handle_shortread(ctx, buf, expected);
+    } else if ((revents & IO_READ) && buf.filled > 0) {
+        size_t expected_to_read;
+        if ((expected_to_read = get_buffer_unfilled_bytes_with_length_prefix(buf)) > 0) {
+            IOContext_set_unfilled_buffer(ctx, buf, expected_to_read);
             return;
         }
 
         assert(buf.expected == 0);
 
-        Buffer tmpbuf = lpt_buffer_strip_length(buf);
-        Buffer_null_terminate(&tmpbuf);
+        Buffer tmpbuf = strip_buffer_length_prefix_nocopy(buf);
+        null_terminate_buffer(&tmpbuf);
         printf("> %s\n", tmpbuf.base);
     }
-    Buffer_destroy(&buf);
 }

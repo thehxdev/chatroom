@@ -1,7 +1,8 @@
 /.cache/
-/build/
 /libev/
 *.so*
 *.a*
 *.o
 *.exe
+/client
+/server

@@ -1,29 +1,30 @@
-#include <stdio.h>
-#include <string.h>
-#include <stdint.h>
-#include <unistd.h>
-#include <assert.h>
+typedef struct addrinfo     addrinfo;
+typedef struct sockaddr     sockaddr;
+typedef struct sockaddr_in  sockaddr_in;
+typedef struct sockaddr_in6  sockaddr_in6;
 
-#include <sys/socket.h>
-#include <arpa/inet.h>
-#include <netinet/in.h>
+#define NET_ADDRSTR_LEN (INET6_ADDRSTRLEN + sizeof("[]:65535"))
+#define NET_PORTSTR_LEN sizeof("65535")
 
-#include "core/log.h"
-#include "net.h"
-
-in_port_t net_sockaddr_port(sockaddr *sa) {
+static in_port_t net_sockaddr_port(sockaddr *sa) {
     if (sa->sa_family == AF_INET)
         return ntohs(((sockaddr_in*)sa)->sin_port);
     return ntohs(((sockaddr_in6*)sa)->sin6_port);
 }
 
-void *net_sockaddr_addr(sockaddr *sa) {
+static void *net_sockaddr_addr(sockaddr *sa) {
     if (sa->sa_family == AF_INET)
         return &(((sockaddr_in*)sa)->sin_addr);
     return &(((sockaddr_in6*)sa)->sin6_addr);
 }
 
-void net_sockaddr_to_str(sockaddr *sa, char *buf, socklen_t buf_size) {
+static void net_inet_ntop(sockaddr *sa, char *buf, socklen_t buf_size, in_port_t *out_port) {
+    inet_ntop(sa->sa_family, net_sockaddr_addr(sa), buf, buf_size);
+    if (out_port)
+        *out_port = net_sockaddr_port(sa);
+}
+
+static void net_sockaddr_to_str(sockaddr *sa, char *buf, socklen_t buf_size) {
     in_port_t port;
     net_inet_ntop(sa, buf, buf_size, &port);
 
@@ -34,13 +35,7 @@ void net_sockaddr_to_str(sockaddr *sa, char *buf, socklen_t buf_size) {
     snprintf(end, remaining_space, ":%d", port);
 }
 
-void net_inet_ntop(sockaddr *sa, char *buf, socklen_t buf_size, in_port_t *out_port) {
-    inet_ntop(sa->sa_family, net_sockaddr_addr(sa), buf, buf_size);
-    if (out_port)
-        *out_port = net_sockaddr_port(sa);
-}
-
-int net_socket_create_and_connect(const char *name, const char *service) {
+static int net_socket_create_and_connect(const char *name, const char *service) {
     int status, fd;
     addrinfo hints = { 0 }, *res, *p;
 
@@ -72,7 +67,7 @@ int net_socket_create_and_connect(const char *name, const char *service) {
     return fd;
 }
 
-int net_socket_create_and_bind(const char *name, const char *service) {
+static int net_socket_create_and_bind(const char *name, const char *service) {
     int status, fd;
     addrinfo hints, *res, *p;
     int enable = 1;
@@ -112,6 +107,6 @@ int net_socket_create_and_bind(const char *name, const char *service) {
     return fd;
 }
 
-int net_socket_close(int fd) {
+static int net_socket_close(int fd) {
     return close(fd);
 }
