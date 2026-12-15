@@ -18,7 +18,6 @@
 
 #include <ev.h>
 #include "base/base.h"
-#include "base/stb_sprintf.h"
 
 typedef uint8_t Byte;
 
@@ -28,9 +27,9 @@ typedef enum {
     CHATROOM_ERR    =  1,
 } ChatroomReturnCode;
 
-typedef uint16_t MessageLength;
+typedef uint8_t MessageLength;
 
-#define MESSAGE_MAX_LEN         KB(64)
+#define MESSAGE_MAX_LEN         256
 #define MESSAGE_MAX_TEXT_LEN    (MESSAGE_MAX_LEN - sizeof(MessageLength))
 
 #include "base/log.c"
@@ -47,6 +46,3 @@ static void sigint_cb(EV_P, ev_signal *w, int revents) {
 #include "net.c"
 #include "length_prefix.c"
 #include "peer.c"
-
-#define STB_SPRINTF_IMPLEMENTATION
-#include "base/stb_sprintf.h"

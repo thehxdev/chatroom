@@ -35,16 +35,16 @@ static void peer_write_cb(IOContext *ctx, IOWriteRequest *wr, enum IOEvent reven
 
 static void peer_buffer_init_cb(IOContext *ctx, Buffer *buf) {
     Peer *peer = ctx->data;
-    Byte *back_buffer = arena_freelist_get(&peer->buffer_pool);
-    *buf = new_buffer(back_buffer, MESSAGE_MAX_TEXT_LEN);
+    char *back_buffer = arena_freelist_get(&peer->buffer_pool);
+    *buf = new_buffer(back_buffer, MESSAGE_MAX_LEN);
 }
 
 static void get_peer_ready_and_start_reading(Peer *peer, EV_P, int fd, sockaddr *addr, IOReadCallback read_cb) {
-    peer->arena = arena_new(memory_base_from_malloc(), MB(8), MB(1), ARENA_FLAG_NONE);
+    peer->arena = arena_new_default(memory_base_from_malloc());
     assert(peer->arena);
 
-    peer->buffer_pool = arena_freelist_new(peer->arena, Byte[MESSAGE_MAX_TEXT_LEN]);
-    peer->write_request_pool = arena_freelist_new(peer->arena, peer->write_request_pool);
+    peer->buffer_pool = arena_freelist_new(peer->arena, char[MESSAGE_MAX_LEN]);
+    peer->write_request_pool = arena_freelist_new(peer->arena, IOWriteRequest);
 
     if (addr) {
         net_sockaddr_to_str(addr, peer->addrstr, sizeof(peer->addrstr));
@@ -59,12 +59,11 @@ static void get_peer_ready_and_start_reading(Peer *peer, EV_P, int fd, sockaddr 
     IOContext_read_start(&peer->io, read_cb, peer_buffer_init_cb);
 }
 
-static void write_to_peer(Peer *self, const Byte *msg, MessageLength len) {
+static void write_to_peer(Peer *self, const char *msg, MessageLength len) {
     MessageLength msglen = MIN(len, MESSAGE_MAX_TEXT_LEN);
 
-    Buffer buf = new_buffer(arena_freelist_get(&self->buffer_pool), MESSAGE_MAX_TEXT_LEN);
+    Buffer buf = new_buffer(arena_freelist_get(&self->buffer_pool), MESSAGE_MAX_LEN);
     write_to_buffer_with_length_prefix(&buf, msg, msglen);
-
     null_terminate_buffer(&buf);
 
     IOWriteRequest *wr = arena_freelist_get(&self->write_request_pool);
@@ -78,5 +77,5 @@ static void write_buffer_to_peer(Peer *self, Buffer buf) {
 }
 
 static void write_string_to_peer(Peer *self, const char *msg) {
-    write_to_peer(self, (const Byte*)msg, strlen(msg));
+    write_to_peer(self, msg, strlen(msg));
 }

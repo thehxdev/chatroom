@@ -88,7 +88,7 @@ static void stdin_read_cb(EV_P, ev_io *w, int revents) {
         ev_break(EV_A, EVBREAK_ALL);
         return;
     }
-    write_to_peer(peer, (const Byte*)buf, strlen(buf) - 1);
+    write_to_peer(peer, buf, strlen(buf) - 1);
 }
 
 static void peer_io_read_cb(IOContext *ctx, Buffer buf, enum IOEvent revents) {

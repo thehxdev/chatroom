@@ -48,7 +48,7 @@ int main(int argc, char *argv[]) {
 
     // Convert port number to string to be used inside `getaddrinfo`
     char portstr[NET_PORTSTR_LEN + 1] = { 0 };
-    stbsp_snprintf(portstr, sizeof(portstr), "%d", port);
+    snprintf(portstr, sizeof(portstr), "%d", port);
 
     log_d(
         "trying to create and bind a socket to %s name and %s service",
@@ -234,7 +234,7 @@ static void server_handle_command(Peer *peer, Buffer buf) {
                 string_builder_appendf(&sb, "%s, ", p->name);
         }
 
-        write_to_peer(peer, (Byte*)string_builder_to_cstr_nocopy(&sb), sb.len);
+        write_to_peer(peer, string_builder_to_cstr_nocopy(&sb), sb.len);
         string_builder_destroy(&sb);
     } else if (command_cmp(":disconnect", cmd) == 0) {
         if ((other_end = peer->talking_to)) {

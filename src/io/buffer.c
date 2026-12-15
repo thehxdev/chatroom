@@ -1,7 +1,7 @@
 typedef struct Buffer Buffer;
 struct Buffer {
     size_t filled, cap, expected, offset;
-    Byte *base;
+    char *base;
 };
 
 #define new_buffer(back_buffer, capacity) \
@@ -21,7 +21,7 @@ static ChatroomReturnCode write_to_buffer(Buffer *self, const void *data, size_t
 
 static void null_terminate_buffer(Buffer *self) {
     if (self->filled < self->cap) {
-        self->base[self->filled] = 0;
+        self->base[self->filled] = '\0';
         self->filled++;
     }
 }
